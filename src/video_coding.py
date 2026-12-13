@@ -27,9 +27,9 @@ DECODED_PREFIX = "/tmp/decoded"
 # Frames are numbered with this number of digits (0000, 0001, ...)
 FRAME_DIGITS = 4
 
-# Default number of frames to decode (the decoders decode all the
-# frames of the manifest)
-N_FRAMES = 20
+# Default number of frames to encode (-N). The decoders decode all the
+# frames of the manifest.
+N_FRAMES = 32
 
 DEFAULT_TRANSFORM = "2D-DCT"
 

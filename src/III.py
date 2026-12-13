@@ -40,8 +40,8 @@ parser.parser_encode.add_argument("-T", "--transform", type=str,
                                   default=EVC.DEFAULT_TRANSFORM)
 parser.parser_encode.add_argument("-N", "--number_of_frames",
                                   type=parser.int_or_str,
-                                  help="Number of images to encode (default: all the images of the input sequence)",
-                                  default=None)
+                                  help=f"Number of images to encode (default: {EVC.N_FRAMES}). If the input sequence has fewer images, all of them are encoded",
+                                  default=EVC.N_FRAMES)
 
 # Decoder parser
 parser.parser_decode.add_argument("-T", "--transform", type=str,
@@ -115,7 +115,7 @@ class CoDec(EVC.CoDec):
         logging.debug("trace")
         in_prefix = EVC.sequence_prefix(self.args.original)
         N = self.args.number_of_frames
-        if N is not None and (not isinstance(N, int) or N <= 0):
+        if not isinstance(N, int) or N <= 0:
             raise III_Error(f"The number of frames (-N) must be a positive integer (current value: {N})")
         out_dir = os.path.dirname(self.encoded_prefix) or "."
         if not os.path.isdir(out_dir):
@@ -128,12 +128,11 @@ class CoDec(EVC.CoDec):
         N_available = next((i for i, j in enumerate(indexes) if i != j), len(indexes))
         if N_available == 0:
             raise III_Error(f"{frame_name(in_prefix, 0)}.png not found (the input images must be numbered from 0)")
-        if N is None:
+        if N > N_available:
             if N_available < len(indexes):
-                logging.warning(f"{frame_name(in_prefix, N_available)}.png not found: only the first {N_available} images will be encoded")
-                N = N_available
-        elif N > N_available:
-            logging.warning(f"The input sequence has only {N_available} images (requested {N})")
+                logging.warning(f"{frame_name(in_prefix, N_available)}.png not found: only the first {N_available} images will be encoded (requested {N})")
+            else:
+                logging.warning(f"The input sequence has only {N_available} images (requested {N})")
             N = N_available
 
         # Avoid confusing the results of previous runs with the current ones.
