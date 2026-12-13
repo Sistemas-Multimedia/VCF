@@ -413,8 +413,15 @@ class Behaviour(III_TestCase):
         self.decode()
         self.assertEqual(indexes(self.dir, r"^decoded_(\d{4})\.png$"), list(range(N_ORIGINALS)))
 
-    def test_without_N_all_the_images_are_encoded(self):
-        self.encode(N=None)
+    def test_without_N_32_images_are_encoded(self):
+        write_sequence(self.orig, 34)
+        p = self.encode(N=None)
+        self.assertNotIn("WARNING", p.stderr)
+        self.assertEqual(indexes(self.dir, r"^encoded_(\d{4})\.tif$"), list(range(32)))
+
+    def test_without_N_and_less_than_32_images(self):
+        p = self.encode(N=None)
+        self.assertIn(f"only {N_ORIGINALS} images (requested 32)", p.stderr)
         self.assertEqual(indexes(self.dir, r"^encoded_(\d{4})\.tif$"), list(range(N_ORIGINALS)))
 
     def test_the_sequence_ends_at_the_first_gap(self):
@@ -444,7 +451,7 @@ class Behaviour(III_TestCase):
 
     def test_decode_without_N_decodes_all_encoded_frames(self):
         self.encode(N=4)
-        self.decode()  # Default -N is 20
+        self.decode()  # Default -N is 32
         self.assertEqual(indexes(self.dir, r"^decoded_(\d{4})\.png$"), [0, 1, 2, 3])
 
     def test_old_files_are_removed(self):
