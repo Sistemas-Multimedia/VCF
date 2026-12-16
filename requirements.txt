@@ -19,4 +19,5 @@ DWT2D @ git+https://github.com/vicente-gonzalez-ruiz/DWT2D@master#egg=DWT2D
 arithmetic_coding @ git+https://github.com/vicente-gonzalez-ruiz/arithmetic_coding
 bm3d
 #jupyterlab
+#jupyterlab_rise # Jupyter Lab Slides
 #torch # Used by 2D-LBT.py (not installed by default: it is very large)
