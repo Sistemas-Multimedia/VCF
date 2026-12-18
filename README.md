@@ -20,6 +20,8 @@ A programming environment to test and develop image and video compression algori
       source ~/envs/VCF/bin/activate
       pip install -r requirements.txt
 
+[FFmpeg](https://ffmpeg.org) (with libx264) is also needed to extract the images of the videos and by `H264.py` (the H.264/AVC reference used to compare the video codecs). For example, `sudo apt install ffmpeg` (Debian/Ubuntu) or `sudo pacman -S ffmpeg` (Arch/Manjaro). It is already installed in Colab.
+
 ## Usage examples
 
 ### Image coding
