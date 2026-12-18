@@ -228,6 +228,21 @@ class Sequences(III_TestCase):
         for i in range(2):
             self.assertTrue(np.array_equal(decoded["CBAHC"][i], decoded["TIFF"][i]), f"frame {i}")
 
+    def test_SCAAC(self):
+        '''SCAAC is lossless: the reconstruction is the one of TIFF,
+        with fewer bytes.'''
+        for T in (["-T", "2D-DCT"], ["-T", "2D-DWT", "-l", "3"]):
+            with self.subTest(T=T):
+                scaac = self.check_sequence(T + ["-c", "SCAAC"], N=2, ext=".scaac")
+                scaac_bytes = sum(os.path.getsize(f) for f in glob.glob(os.path.join(self.dir, "encoded_*.scaac")))
+                self.encode(*T, "-c", "TIFF", N=2)
+                self.decode(*T, "-c", "TIFF")
+                tiff_bytes = sum(os.path.getsize(f) for f in glob.glob(os.path.join(self.dir, "encoded_*.tif")))
+                for i in range(2):
+                    y = iio.imread(os.path.join(self.dir, f"decoded_{i:04d}.png"))
+                    self.assertTrue(np.array_equal(scaac[i], y), f"frame {i}")
+                self.assertLess(scaac_bytes, tiff_bytes)
+
     def test_README_2D_DWT_color_VQ_PNG(self):
         '''The original README example (K-means is random, so the
         reconstruction is not compared bit by bit).'''
