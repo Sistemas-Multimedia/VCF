@@ -15,6 +15,8 @@ A video is a sequence of PNG images, numbered from 0000:
 import os
 import re
 import math
+import struct
+import zipfile
 import logging
 import numpy as np
 import imageio.v3 as iio
@@ -127,6 +129,84 @@ def sequence_rate(encoded_prefix, N_frames, height, width, extra_files=()):
     BPP = total_bytes*8/(N_frames*height*width)
     return total_bytes, BPP
 
+def payload_bytes(fn):
+    '''Bytes of the (compressed) data of the file <fn>, without the
+    headers of its container. The size of the headers is the same
+    whatever the content of the file, and if a codec writes many small
+    files (for example, one per subband or per frame), it can be a
+    significant part of the rate (for example, a TIFF file has ~300
+    bytes of headers), penalizing the codec for a reason that has
+    nothing to do with the coding technique. Supported formats:
+
+      .tif: the compressed strips/tiles of all the pages.
+      .png: the IDAT chunks (the zlib stream).
+      .npz: the compressed members of the ZIP file.
+      .gz:  the deflate stream (without the gzip header and trailer).
+      .pnm: the samples (without the text header).
+      *_shape.bin: 0 (the dimensions of the image, redundant).
+
+    The size of the rest of files is returned (all of them is
+    considered payload).'''
+    size = os.path.getsize(fn)
+    ext = os.path.splitext(fn)[1].lower()
+    if fn.endswith("_shape.bin"):
+        return 0
+    if ext in (".tif", ".tiff"):
+        import tifffile
+        with tifffile.TiffFile(fn) as tif:
+            return sum(sum(page.databytecounts) for page in tif.pages)
+    if ext == ".png":
+        payload = 0
+        with open(fn, "rb") as f:
+            f.read(8) # Signature
+            while True:
+                header = f.read(8)
+                if len(header) < 8:
+                    break
+                length, kind = struct.unpack(">I4s", header)
+                if kind == b"IDAT":
+                    payload += length
+                f.seek(length + 4, 1) # Data and CRC
+        return payload
+    if ext == ".npz":
+        with zipfile.ZipFile(fn) as z:
+            return sum(info.compress_size for info in z.infolist())
+    if ext == ".gz":
+        with open(fn, "rb") as f:
+            header = f.read(10)
+            flags = header[3]
+            n = 10
+            if flags & 4: # FEXTRA
+                n += 2 + struct.unpack("<H", f.read(2))[0]
+                f.seek(n)
+            for flag in (8, 16): # FNAME, FCOMMENT (zero-terminated)
+                if flags & flag:
+                    while f.read(1) not in (b"\0", b""):
+                        n += 1
+                    n += 1
+            if flags & 2: # FHCRC
+                n += 2
+        return max(size - n - 8, 0) # Trailer: CRC32 and size
+    if ext == ".pnm":
+        with open(fn, "rb") as f:
+            data = f.read(64)
+        # Magic number, width, height and maximum value, separated by
+        # whitespace, and a single whitespace before the samples
+        # (comments are not used by PNM.py).
+        header = re.match(rb"P\d\s+\d+\s+\d+\s+\d+\s", data)
+        if header:
+            return size - header.end()
+    return size
+
+def sequence_payload(encoded_prefix, N_frames, height, width, extra_files=()):
+    '''As sequence_rate(), but without the headers of the files (see
+    payload_bytes()).'''
+    frames = list_frame_files(encoded_prefix)
+    files = [p for i in range(N_frames) for p in frames.get(i, [])] + list(extra_files)
+    total_bytes = sum(payload_bytes(p) for p in files)
+    BPP = total_bytes*8/(N_frames*height*width)
+    return total_bytes, BPP
+
 def sequence_distortion(original_prefix, decoded_prefix, N_frames):
     '''RMSE between the sequences <original_prefix>_NNNN.png and
     <decoded_prefix>_NNNN.png: the square root of the mean squared
@@ -180,6 +260,9 @@ class CoDec:
             return
         total_bytes, BPP = sequence_rate(self.encoded_prefix, self.N_frames, self.height, self.width, self.sequence_files)
         logging.info(f"Rate: {total_bytes} bytes, {BPP:.4f} bits/pixel")
+        payload, payload_BPP = sequence_payload(self.encoded_prefix, self.N_frames, self.height, self.width, self.sequence_files)
+        logging.info(f"Rate without the headers of the files (payload): {payload} bytes, {payload_BPP:.4f} bits/pixel")
+        self.payload_BPP = payload_BPP
         if self.original_prefix is None or any(not os.path.isfile(frame_name(self.original_prefix, i) + ".png") for i in range(self.N_frames)):
             logging.info(f"Distortion: the original images ({self.original_prefix}_NNNN.png) are not available, RMSE not computed")
             return
@@ -188,4 +271,5 @@ class CoDec:
             logging.debug(f"Frame {i}: RMSE = {r:.4f}")
         logging.info(f"Distortion: RMSE = {RMSE:.4f} (frames: min {min(frame_RMSEs):.4f}, max {max(frame_RMSEs):.4f})")
         logging.info(f"J = R + D = {BPP + RMSE:.4f}")
+        logging.info(f"J (payload) = R (payload) + D = {payload_BPP + RMSE:.4f}")
         self.BPP, self.RMSE = BPP, RMSE
