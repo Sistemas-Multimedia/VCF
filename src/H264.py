@@ -22,6 +22,11 @@
 # III). The conversions RGB <-> YCbCr limit the RMSE to ~0.55, even
 # with -q 0.
 #
+# By default, x264 uses psychovisual optimizations, that improve the
+# perceived quality but increase the RMSE. With -t psnr they are
+# disabled, so it is the fairest option when the comparison is based on
+# the RMSE.
+#
 # FFmpeg must be installed (it is in Colab).
 
 import argparse
@@ -36,6 +41,7 @@ import video_coding as EVC
 
 DEFAULT_QP = 28
 DEFAULT_GOP_SIZE = 16
+TUNES = ("film", "animation", "grain", "stillimage", "psnr", "ssim", "fastdecode", "zerolatency")
 DEFAULT_STREAM = "/tmp/H264.264"
 DEFAULT_DECODED_PREFIX = "/tmp/H264_decoded"
 
@@ -60,6 +66,8 @@ parser.add_argument("-G", "--GOP_size", type=int, default=DEFAULT_GOP_SIZE,
                     help=f"Number of frames of each GOP: one I-frame followed by G-1 P-frames (default: {DEFAULT_GOP_SIZE}). -G 1 encodes only I-frames")
 parser.add_argument("-p", "--preset", default="medium",
                     help="Preset of x264 (speed/compression trade-off): ultrafast, ..., medium, ..., veryslow, placebo (default: medium)")
+parser.add_argument("-t", "--tune", choices=TUNES, default=None,
+                    help="Tuning of x264. \"psnr\" disables the psychovisual optimizations, that increase the RMSE (default: none)")
 
 def ffmpeg(*args):
     '''Runs FFmpeg. Raises EVC.Error if it fails.'''
@@ -86,10 +94,11 @@ def main(args):
     # Encode. The SEI messages (NAL units of type 6) are removed.
     G = args.GOP_size
     x264_params = f"keyint={G}:min-keyint={G}:scenecut=0:bframes=0:ref=1"
-    logging.info(f"Encoding {N} images {EVC.frame_name(in_prefix, 0)}.png, ... with libx264 (QP {args.QP}, GOP size {G}, preset {args.preset}) into {args.encoded}")
+    logging.info(f"Encoding {N} images {EVC.frame_name(in_prefix, 0)}.png, ... with libx264 (QP {args.QP}, GOP size {G}, preset {args.preset}, tune {args.tune or 'none'}) into {args.encoded}")
+    tune = ["-tune", args.tune] if args.tune else []
     ffmpeg("-framerate", "30", "-start_number", "0", "-i", f"{in_prefix}_%0{EVC.FRAME_DIGITS}d.png",
            "-frames:v", str(N), "-pix_fmt", "yuv444p", "-c:v", "libx264",
-           "-preset", args.preset, "-qp", str(args.QP), "-x264-params", x264_params,
+           "-preset", args.preset, *tune, "-qp", str(args.QP), "-x264-params", x264_params,
            "-bsf:v", "filter_units=remove_types=6", "-f", "h264", args.encoded)
 
     # Decode
