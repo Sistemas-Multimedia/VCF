@@ -167,7 +167,7 @@ class Sequences(III_TestCase):
         self.assertEqual(sorted(files), ["encoded_0000.tif", "encoded_0000_shape.bin"])
         self.check_sequence(T + ["-j", "separate"], N=2, ext=".tif", exact_T="2D-DWT")
         files = [f for f in os.listdir(self.dir) if f.startswith("encoded_0000")]
-        self.assertEqual(len(files), 10)
+        self.assertEqual(len(files), 11) # 10 subbands and _shape.bin
         p = self.decode(*T, check=False)
         self.assertEqual(p.returncode, 1)
         self.assertIn("use -j separate", p.stderr)
