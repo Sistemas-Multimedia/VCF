@@ -445,6 +445,62 @@ class Deadzone_reconstruction_offset(unittest.TestCase):
                 self.assertNotEqual(p.returncode, 0)
                 self.assertIn("must be in [0, 1)", p.stderr)
 
+class DWT_index_range(unittest.TestCase):
+    '''2D-DWT stores the indexes + 128 as unsigned integers. Before, the
+    indexes smaller than -128 were saturated.'''
+
+    def run_code(self, entropy_codec, code):
+        # In another process, because the modules define their options
+        # when they are imported.
+        import subprocess
+        code = (f"import sys; sys.argv = ['2D-DWT.py', 'encode', '-c', '{entropy_codec}']\n"
+                "import importlib, numpy as np, parser\n"
+                "DWT = importlib.import_module('2D-DWT')\n"
+                "codec = DWT.CoDec(parser.parser.parse_args())\n" + code)
+        p = subprocess.run([sys.executable, "-c", code], cwd=SRC, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        return p.stdout.splitlines()
+
+    def test_roundtrip(self):
+        '''(range of the indexes, type used in the high-frequency subbands)'''
+        cases = [((-128, 127), "uint8"), ((-128, 300), "uint16"), ((-129, 127), "uint16"),
+                 ((-2000, 2000), "uint16"), ((0, 0), "uint8"), ((-129, -129), "uint16")]
+        code = ("rng = np.random.default_rng(0)\n"
+                f"for (a, b), _ in {cases}:\n"
+                "    k = rng.integers(a, b + 1, size=(18, 22, 3)).astype(np.int32)\n"
+                "    k[0, 0], k[0, 1] = a, b\n"
+                "    for dtype in (np.uint8, np.uint16):\n"
+                "        u = codec.to_unsigned(k, dtype, '')\n"
+                "        y = codec.to_signed(codec.decompress(codec.compress(u).getvalue()))\n"
+                "        print('RESULT', u.dtype, np.array_equal(y, k))\n")
+        expected = [f"RESULT {t} True" for _, dtype in cases for t in (dtype, "uint16")]
+        for entropy_codec in ("TIFF", "PNG", "SCAAC"):
+            with self.subTest(entropy_codec=entropy_codec):
+                lines = [l for l in self.run_code(entropy_codec, code) if l.startswith("RESULT")]
+                self.assertEqual(lines, expected)
+
+    def test_extreme_indexes(self):
+        lines = self.run_code("TIFF",
+            "for k in ([-16384, 32767], [16256, 32767], [16255, 32767], [-20000, 40000]):\n"
+            "    print('RESULT', codec.to_signed(codec.to_unsigned(np.array([k]), np.uint16, '')).tolist())\n")
+        self.assertEqual([l for l in lines if l.startswith("RESULT")],
+                         ["RESULT [[-16384, 32767]]", "RESULT [[16256, 32767]]",
+                          "RESULT [[16255, 32767]]", "RESULT [[-16384, 32767]]"])
+
+    def test_image_with_large_negative_coefficients(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            x = np.zeros((128, 128, 3), np.uint8)
+            x[:, 32:64] = x[:, 96:] = 255 # Vertical bars
+            iio.imwrite(os.path.join(d, "in.png"), x)
+            for cmd in (["encode", "-o", os.path.join(d, "in.png"), "-e", os.path.join(d, "e")],
+                        ["decode", "-e", os.path.join(d, "e"), "-d", os.path.join(d, "y.png")]):
+                p = subprocess.run([sys.executable, "2D-DWT.py", *cmd, "-q", "4"], cwd=SRC, capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+            y = iio.imread(os.path.join(d, "y.png")).astype(int)
+            # Before, the maximum error was much larger.
+            self.assertLess(np.abs(y - x).max(), 16)
+
 class Filter_import(unittest.TestCase):
     '''The quantizers import the decoding filter (-f) only when
     decoding. Errors importing it must not be hidden.'''
