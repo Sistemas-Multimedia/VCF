@@ -412,6 +412,39 @@ class Color_VQ_fn(unittest.TestCase):
         self.assertTrue(np.array_equal(k2, k))
         self.assertTrue(np.allclose(self.codec.dequantize_fn(k2, self.fn), self.codec.dequantize_fn(k, self.fn)))
 
+class Deadzone_reconstruction_offset(unittest.TestCase):
+    '''-r moves the reconstruction values of deadzone.py inside the
+    quantization intervals, without changing the type of the data.'''
+
+    def dequantize(self, k, k_type, q, *options):
+        # In another process, because deadzone.py defines its options
+        # when it is imported.
+        import subprocess
+        code = (f"import sys; sys.argv = ['deadzone.py', 'decode', '-q', '{q}', *{options}]\n"
+                "import numpy as np, parser, deadzone\n"
+                "codec = deadzone.CoDec(parser.parser.parse_args())\n"
+                f"y = codec.dequantize_fn(np.array({k}, np.{k_type}), '')\n"
+                "print(y.dtype, y.tolist())")
+        return subprocess.run([sys.executable, "-c", code], cwd=SRC, capture_output=True, text=True)
+
+    def test_values(self):
+        for options, expected in (([], "[-96, -32, 0, 32, 96]"), (["-r", "0"], "[-96, -32, 0, 32, 96]"),
+                                  (["-r", "0.5"], "[-112, -48, 0, 48, 112]"), (["-r", "0.25"], "[-104, -40, 0, 40, 104]")):
+            with self.subTest(options=options):
+                p = self.dequantize([-3, -1, 0, 1, 3], "int16", 32, *options)
+                self.assertEqual(p.stdout.splitlines()[-1:], [f"int16 {expected}"], p.stderr)
+
+    def test_unsigned_samples_are_saturated(self):
+        p = self.dequantize([0, 1, 5], "uint8", 50, "-r", "0.5")
+        self.assertEqual(p.stdout.splitlines()[-1:], ["uint8 [0, 75, 255]"], p.stderr)
+
+    def test_invalid_values(self):
+        for r in ("-0.1", "1", "nan"):
+            with self.subTest(r=r):
+                p = self.dequantize([0], "int16", 32, f"-r={r}")
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("must be in [0, 1)", p.stderr)
+
 class Filter_import(unittest.TestCase):
     '''The quantizers import the decoding filter (-f) only when
     decoding. Errors importing it must not be hidden.'''
