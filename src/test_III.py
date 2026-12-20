@@ -157,6 +157,21 @@ class Sequences(III_TestCase):
     def test_2D_DWT_TIFF(self):
         self.check_sequence(["-T", "2D-DWT", "-l", "3"], N=3, ext=".tif", exact_T="2D-DWT")
 
+    def test_2D_DWT_storage(self):
+        '''By default, all the subbands of a frame are in a file. With
+        -j separate, there is a file per subband, as before -j existed,
+        and the error says how to decode it.'''
+        T = ["-T", "2D-DWT", "-l", "3"]
+        self.check_sequence(T, N=2, ext=".tif")
+        files = [f for f in os.listdir(self.dir) if f.startswith("encoded_0000")]
+        self.assertEqual(sorted(files), ["encoded_0000.tif", "encoded_0000_shape.bin"])
+        self.check_sequence(T + ["-j", "separate"], N=2, ext=".tif", exact_T="2D-DWT")
+        files = [f for f in os.listdir(self.dir) if f.startswith("encoded_0000")]
+        self.assertEqual(len(files), 10)
+        p = self.decode(*T, check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("use -j separate", p.stderr)
+
     def test_2D_DWT_TIFF_vs_CLI(self):
         '''2D-DWT.py honours -o/-e/-d, so it can be compared with the
         image CLI used in the notebooks.'''
@@ -175,13 +190,13 @@ class Sequences(III_TestCase):
     def test_2D_DWT_PNG_equals_TIFF(self):
         '''PNG (with 16-bit color LL subbands) and TIFF are lossless:
         the reconstructions must be identical.'''
-        png = self.check_sequence(["-T", "2D-DWT", "-l", "3", "-c", "PNG"], N=2, ext=".png", exact_T="2D-DWT")
+        png = self.check_sequence(["-T", "2D-DWT", "-l", "3", "-c", "PNG", "-j", "separate"], N=2, ext=".png", exact_T="2D-DWT")
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "encoded_0000_LL_3.png")))
         self.enc = os.path.join(self.dir, "tiff", "encoded")
         self.dec = os.path.join(self.dir, "tiff", "decoded.png")
         os.mkdir(os.path.dirname(self.enc))
-        self.encode("-T", "2D-DWT", "-l", 3, "-c", "TIFF", N=2)
-        self.decode("-T", "2D-DWT", "-l", 3, "-c", "TIFF")
+        self.encode("-T", "2D-DWT", "-l", 3, "-c", "TIFF", "-j", "separate", N=2)
+        self.decode("-T", "2D-DWT", "-l", 3, "-c", "TIFF", "-j", "separate")
         for i in range(2):
             tiff = iio.imread(os.path.join(self.dir, "tiff", f"decoded_{i:04d}.png"))
             self.assertTrue(np.array_equal(png[i], tiff), f"frame {i}")
@@ -577,8 +592,8 @@ class Compatibility(unittest.TestCase):
         ("PNG.py", [], [], True),
         ("TIFF.py", [], [], True),
         ("2D-DCT.py", [], [], True),
-        ("2D-DWT.py", [], [], True),
-        ("2D-DWT.py", ["-q", "64"], ["-q", "64"], True),
+        ("2D-DWT.py", ["-j", "separate"], ["-j", "separate"], True),
+        ("2D-DWT.py", ["-q", "64", "-j", "single"], ["-q", "64", "-j", "single"], True),
         ("YCrCb.py", ["-q", "32"], ["-q", "32"], True),
         ("YCoCg.py", [], [], True),
         ("deadzone.py", [], [], True),

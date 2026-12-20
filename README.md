@@ -59,7 +59,7 @@ Using the 2D-DWT (3 levels of decomposition and TIFF, the default entropy codec)
 
       python III.py encode -T 2D-DWT -l 3
       python III.py decode -T 2D-DWT -l 3
-      ls /tmp/encoded_0000_*.tif        # One file per subband and frame
+      ls /tmp/encoded_????.tif          # One image with all the subbands per frame (use -j separate to get one file per subband)
       ffplay -loop 0 /tmp/decoded_%04d.png
 
 Using the 2D-DWT with YCrCb, color vector quantization (16 clusters per subband) and PNG:

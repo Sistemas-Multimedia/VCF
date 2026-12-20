@@ -495,7 +495,7 @@ class DWT_index_range(unittest.TestCase):
             iio.imwrite(os.path.join(d, "in.png"), x)
             for cmd in (["encode", "-o", os.path.join(d, "in.png"), "-e", os.path.join(d, "e")],
                         ["decode", "-e", os.path.join(d, "e"), "-d", os.path.join(d, "y.png")]):
-                p = subprocess.run([sys.executable, "2D-DWT.py", *cmd, "-q", "4"], cwd=SRC, capture_output=True, text=True)
+                p = subprocess.run([sys.executable, "2D-DWT.py", *cmd, "-q", "4", "-j", "separate"], cwd=SRC, capture_output=True, text=True)
                 self.assertEqual(p.returncode, 0, p.stderr[-2000:])
             y = iio.imread(os.path.join(d, "y.png")).astype(int)
             # Before, the maximum error was much larger.
@@ -562,6 +562,19 @@ class DWT_single_image(unittest.TestCase):
             with self.subTest(value=value, CT=CT):
                 img = np.full((64, 64, 3), value, np.uint8)
                 self.assertLess(self.roundtrip(img, "-t", CT, "-q", "1")[2], 3)
+
+    def test_auto(self):
+        '''The default value of -j: single with deadzone, and separate
+        with the rest of quantizers.'''
+        iio.imwrite(self.path("in.png"), self.img[:64, :96])
+        self.run_codec("encode", "-o", self.path("in.png"), "-e", self.path("e"))
+        self.run_codec("encode", "-o", self.path("in.png"), "-e", self.path("vq"), "-a", "VQ", "-l", "2")
+        self.run_codec("decode", "-e", self.path("e"), "-d", self.path("y.png"))
+        self.run_codec("decode", "-e", self.path("vq"), "-d", self.path("z.png"), "-a", "VQ", "-l", "2")
+        files = os.listdir(self.dir.name)
+        self.assertEqual(sorted(f for f in files if f.startswith("e")), ["e.tif", "e_shape.bin"])
+        self.assertIn("vq_LL_2.tif", files)
+        self.assertNotIn("vq.tif", files)
 
     def test_other_quantizers_are_an_error(self):
         iio.imwrite(self.path("in.png"), self.img)
