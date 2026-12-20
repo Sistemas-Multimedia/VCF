@@ -20,6 +20,7 @@ default_QSS = 32
 #default_EIC = "PNG"
 #default_filter_size = 3
 default_filter = "no_filter"
+default_reconstruction_offset = 0.0
 
 #_parser, parser_encode, parser_decode = parser.create_parser(description=__doc__)
 
@@ -29,6 +30,7 @@ parser.parser_encode.add_argument("-q", "--QSS", type=parser.int_or_str, help=f"
 
 parser.parser_decode.add_argument("-q", "--QSS", type=parser.int_or_str, help=f"Quantization step size (default: {default_QSS})", default=default_QSS)
 parser.parser_decode.add_argument("-f", "--filter", type=parser.int_or_str, help=f"Denoising filter (default: {default_filter})", default=default_filter)
+parser.parser_decode.add_argument("-r", "--reconstruction_offset", type=float, help=f"Position of the reconstruction values inside the quantization intervals: the index k != 0 is decoded as sign(k)*(|k|+r)*q, with 0 <= r < 1. 0 is the end of the interval closest to 0, and 0.5 the center. The best value is the mean position of the samples, usually smaller than 0.5 for transform coefficients. It does not change the code-stream (default: {default_reconstruction_offset})", default=default_reconstruction_offset)
 
 args = parser.parser.parse_known_args()[0]
 if hasattr(args, "filter"):
@@ -62,6 +64,11 @@ class CoDec(denoiser.CoDec):
         #        self.QSS = int(f.read())
         #        logging.debug(f"Read QSS={self.QSS} from {self.args.output}_deadzone.txt")
         self.QSS = args.QSS
+        # Only the decoder has this parameter, but a closed-loop encoder
+        # that uses dequantize_fn() can define it in <args>.
+        self.reconstruction_offset = getattr(args, "reconstruction_offset", default_reconstruction_offset)
+        if not 0 <= self.reconstruction_offset < 1:
+            raise ValueError(f"The reconstruction offset (-r) must be in [0, 1) (current value: {self.reconstruction_offset})")
         self.Q = Quantizer(Q_step=self.QSS, min_val=min_index_val, max_val=max_index_val)
         #self.total_output_size = 1 # We suppose that the representation of the QSS requires 1 byte in the code-stream.
 
@@ -116,6 +123,15 @@ class CoDec(denoiser.CoDec):
         #self.Q = Quantizer(Q_step=QSS, min_val=min_index_val, max_val=max_index_val)
         logging.debug(f"k.shape={k.shape} k.dtype={k.dtype} max(x)={np.max(k)} min(k)={np.min(k)}")
         y = self.Q.decode(k)
+        if self.reconstruction_offset != 0:
+            # The type of y does not change (the offset is rounded if y
+            # is an array of integers, and saturated if necessary).
+            offset = np.sign(k.astype(np.int32))*(self.reconstruction_offset*self.QSS)
+            y_type = y.dtype
+            y = y.astype(np.float64) + offset
+            if np.issubdtype(y_type, np.integer):
+                y = np.clip(np.rint(y), np.iinfo(y_type).min, np.iinfo(y_type).max)
+            y = y.astype(y_type)
         logging.debug(f"y.shape={y.shape} y.dtype={y.dtype}")
         return y
 
