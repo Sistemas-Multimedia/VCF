@@ -1,6 +1,8 @@
 '''Exploiting spatial redundancy with the 2D dyadic Discrete Wavelet Transform.'''
 
 import io
+import struct
+import itertools
 from skimage import io as skimage_io # pip install scikit-image
 import numpy as np
 import pywt # pip install pywavelets
@@ -19,6 +21,7 @@ import color_transform_functions # from_RGB() and to_RGB() depend on -t
 default_levels = 5
 default_DWT = "db5"
 default_CT = "YCoCg"
+default_subbands = "separate"
 
 # Offsets added to the (signed) quantization indexes to store them as
 # unsigned integers, and range of the indexes (see to_unsigned()).
@@ -30,10 +33,12 @@ MIN_INDEX, MAX_INDEX = WIDE_MIN - WIDE_OFFSET, 32767
 parser.parser_encode.add_argument("-l", "--levels", type=parser.int_or_str, help=f"Number of decomposition levels (default: {default_levels})", default=default_levels)
 parser.parser_encode.add_argument("-w", "--wavelet", type=parser.int_or_str, help=f"Wavelet name (default: \"{default_DWT}\")", default=default_DWT)
 parser.parser_encode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
+parser.parser_encode.add_argument("-j", "--subbands", choices=("separate", "single"), help=f"Storage of the subbands: \"separate\" writes a file per subband (with 8 or 16 bits), and \"single\" a single 8-bit image per frame with all of them (only with -a deadzone). In the second case, the quantization step of the subbands of the level l is at least 2**l, so a small part of the quality can be lost when -q is smaller than 2**levels (see -l). Use the same value in the encoder and in the decoder (default: {default_subbands})", default=default_subbands)
 
 parser.parser_decode.add_argument("-l", "--levels", type=parser.int_or_str, help=f"Number of decomposition levels (default: {default_levels})", default=default_levels)
 parser.parser_decode.add_argument("-w", "--wavelet", type=parser.int_or_str, help=f"Wavelet name (default: \"{default_DWT}\")", default=default_DWT)
 parser.parser_decode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
+parser.parser_decode.add_argument("-j", "--subbands", choices=("separate", "single"), help=f"Storage of the subbands: \"separate\" writes a file per subband (with 8 or 16 bits), and \"single\" a single 8-bit image per frame with all of them (only with -a deadzone). In the second case, the quantization step of the subbands of the level l is at least 2**l, so a small part of the quality can be lost when -q is smaller than 2**levels (see -l). Use the same value in the encoder and in the decoder (default: {default_subbands})", default=default_subbands)
 
 args = parser.parser.parse_known_args()[0]
 CT = importlib.import_module(args.color_transform)
@@ -60,8 +65,19 @@ class CoDec(CT.CoDec):
         #        self.wavelet = pywt.Wavelet(wavelet_name)
         #    logging.info(f"wavelet={wavelet_name} ({self.wavelet})")
 
+        self.single_image = getattr(args, "subbands", default_subbands) == "single"
+        if self.single_image:
+            if args.quantizer != "deadzone":
+                raise ValueError(f"-j single needs the deadzone quantizer (-a deadzone), but -a is {args.quantizer}")
+            # Maximum gain of the color transform (1 for YCoCg): the
+            # range of the coefficients is proportional to it.
+            corners = np.array(list(itertools.product((-128, 127), repeat=3)), np.float32)[None]
+            self.CT_gain = max(1.0, round(float(np.abs(from_RGB(corners)).max())/128, 2))
+
     def encode_fn(self, in_fn, out_fn):
         logging.debug("trace")
+        if self.single_image:
+            return self.encode_single_fn(in_fn, out_fn)
         img = self.encode_read_fn(in_fn).astype(np.int16)
         img_128 = img #- 128 # Reduce the max val in LL
         #print(img_128)
@@ -85,6 +101,8 @@ class CoDec(CT.CoDec):
 
     def decode_fn(self, in_fn, out_fn):
         logging.debug("trace")
+        if self.single_image:
+            return self.decode_single_fn(in_fn, out_fn)
         decom_k = self.read_decom_fn(in_fn)
         decom_y = decom_k
         decom_y = self.dequantize_decom_fn(decom_k, in_fn)
@@ -104,6 +122,78 @@ class CoDec(CT.CoDec):
         output_size = self.decode_write_fn(y, out_fn)
         self.BPP = (self.total_input_size*8)/(y.shape[0]*y.shape[1])
         #return rate
+        return output_size
+
+    def scale_decom(self, decom, inverse=False):
+        '''With -j single, the indexes must be in [-128, 127]. The
+        wavelets are (approximately) orthonormal, so the range of the
+        coefficients of the level l is ~2**l times the one of the
+        samples ([-128, 127]), and their quantization step must be at
+        least 2**l. Dividing the coefficients by step/q, the quantizer
+        (with step q) works as if its step were step.'''
+        def scale(subband, level):
+            q = self.args.QSS
+            factor = max(q, self.CT_gain*2**level)/q
+            return subband*factor if inverse else subband/factor
+        return [scale(decom[0], self.levels)] + [
+            tuple(scale(subband, self.levels - i) for subband in resolution)
+            for i, resolution in enumerate(decom[1:])]
+
+    def encode_single_fn(self, in_fn, out_fn):
+        '''Writes the indexes of all the subbands in a single 8-bit
+        image (-j single):
+
+          +----+----+---------+
+          | LL | LH |         |
+          +----+----+   LH    |
+          | HL | HH |         |
+          +----+----+---------+
+          |         |         |
+          |   HL    |   HH    |
+          |         |         |
+          +---------+---------+
+
+        The dimensions of the input are written in <out_fn>_shape.bin
+        (as in 2D-DCT), because the image is padded to a multiple of
+        2**levels (replicating the last row and column).'''
+        img = self.encode_read_fn(in_fn)
+        if img.ndim != 3:
+            raise ValueError(f"-j single needs a color image, but {in_fn} has shape {img.shape}")
+        with open(f"{out_fn}_shape.bin", "wb") as f:
+            f.write(struct.pack("iii", *img.shape))
+        unit = 2**self.levels
+        img = np.pad(img, ((0, -img.shape[0] % unit), (0, -img.shape[1] % unit), (0, 0)), mode="edge")
+        CT_img = from_RGB(img.astype(np.int16) - 128)
+        decom = self.scale_decom(space_analyze(CT_img, self.wavelet, self.levels))
+        decom_k = self.quantize_decom_fn(decom, out_fn)
+        k = decom_k[0]
+        for LH, HL, HH in decom_k[1:]:
+            k = np.vstack((np.hstack((k, LH)), np.hstack((HL, HH))))
+        # The range of the coefficients is not exact: a few of them
+        # can exceed it (with db5, ~1 per image).
+        clipped = np.count_nonzero((k < -128) | (k > 127))
+        if clipped:
+            logging.log(logging.WARNING if clipped > k.size/1000 else logging.INFO,
+                        f"{out_fn}: {clipped} of {k.size} indexes out of [-128, 127] (range [{k.min()}, {k.max()}]), clipped")
+        k = (np.clip(k, -128, 127) + 128).astype(np.uint8)
+        return self.encode_write_fn(self.compress(k), out_fn)
+
+    def decode_single_fn(self, in_fn, out_fn):
+        '''Inverse of encode_single_fn().'''
+        k = self.decompress(self.decode_read_fn(in_fn)).astype(np.int32) - 128
+        with open(f"{in_fn}_shape.bin", "rb") as f:
+            height, width, _ = struct.unpack("iii", f.read(12))
+        rows, cols = k.shape[0] >> self.levels, k.shape[1] >> self.levels
+        decom_k = [k[:rows, :cols]]
+        for _ in range(self.levels):
+            decom_k.append((k[:rows, cols:2*cols], k[rows:2*rows, :cols], k[rows:2*rows, cols:2*cols]))
+            rows, cols = 2*rows, 2*cols
+        decom_y = self.scale_decom(self.dequantize_decom_fn(decom_k, in_fn), inverse=True)
+        y = to_RGB(space_synthesize(decom_y, self.wavelet, self.levels)) + 128
+        y = CT.CoDec.filter(self, y[:height, :width])
+        y = np.clip(y, 0, 255).astype(np.uint8)
+        output_size = self.decode_write_fn(y, out_fn)
+        self.BPP = (self.total_input_size*8)/(y.shape[0]*y.shape[1])
         return output_size
 
     def encode(self):
