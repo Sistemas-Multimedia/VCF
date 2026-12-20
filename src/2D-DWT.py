@@ -21,7 +21,7 @@ import color_transform_functions # from_RGB() and to_RGB() depend on -t
 default_levels = 5
 default_DWT = "db5"
 default_CT = "YCoCg"
-default_subbands = "separate"
+default_subbands = "auto"
 
 # Offsets added to the (signed) quantization indexes to store them as
 # unsigned integers, and range of the indexes (see to_unsigned()).
@@ -33,12 +33,12 @@ MIN_INDEX, MAX_INDEX = WIDE_MIN - WIDE_OFFSET, 32767
 parser.parser_encode.add_argument("-l", "--levels", type=parser.int_or_str, help=f"Number of decomposition levels (default: {default_levels})", default=default_levels)
 parser.parser_encode.add_argument("-w", "--wavelet", type=parser.int_or_str, help=f"Wavelet name (default: \"{default_DWT}\")", default=default_DWT)
 parser.parser_encode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
-parser.parser_encode.add_argument("-j", "--subbands", choices=("separate", "single"), help=f"Storage of the subbands: \"separate\" writes a file per subband (with 8 or 16 bits), and \"single\" a single 8-bit image per frame with all of them (only with -a deadzone). In the second case, the quantization step of the subbands of the level l is at least 2**l, so a small part of the quality can be lost when -q is smaller than 2**levels (see -l). Use the same value in the encoder and in the decoder (default: {default_subbands})", default=default_subbands)
+parser.parser_encode.add_argument("-j", "--subbands", choices=("auto", "single", "separate"), help=f"Storage of the subbands: \"single\" writes a single 8-bit image per frame with all of them (only with -a deadzone), \"separate\" a file per subband (with 8 or 16 bits), and \"auto\" is \"single\" with -a deadzone and \"separate\" with the rest of quantizers. With \"single\", the quantization step of the subbands of the level l is at least 2**l, so a small part of the quality can be lost when -q is smaller than 2**levels (see -l). Use the same value in the encoder and in the decoder (default: {default_subbands})", default=default_subbands)
 
 parser.parser_decode.add_argument("-l", "--levels", type=parser.int_or_str, help=f"Number of decomposition levels (default: {default_levels})", default=default_levels)
 parser.parser_decode.add_argument("-w", "--wavelet", type=parser.int_or_str, help=f"Wavelet name (default: \"{default_DWT}\")", default=default_DWT)
 parser.parser_decode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
-parser.parser_decode.add_argument("-j", "--subbands", choices=("separate", "single"), help=f"Storage of the subbands: \"separate\" writes a file per subband (with 8 or 16 bits), and \"single\" a single 8-bit image per frame with all of them (only with -a deadzone). In the second case, the quantization step of the subbands of the level l is at least 2**l, so a small part of the quality can be lost when -q is smaller than 2**levels (see -l). Use the same value in the encoder and in the decoder (default: {default_subbands})", default=default_subbands)
+parser.parser_decode.add_argument("-j", "--subbands", choices=("auto", "single", "separate"), help=f"Storage of the subbands: \"single\" writes a single 8-bit image per frame with all of them (only with -a deadzone), \"separate\" a file per subband (with 8 or 16 bits), and \"auto\" is \"single\" with -a deadzone and \"separate\" with the rest of quantizers. With \"single\", the quantization step of the subbands of the level l is at least 2**l, so a small part of the quality can be lost when -q is smaller than 2**levels (see -l). Use the same value in the encoder and in the decoder (default: {default_subbands})", default=default_subbands)
 
 args = parser.parser.parse_known_args()[0]
 CT = importlib.import_module(args.color_transform)
@@ -65,7 +65,11 @@ class CoDec(CT.CoDec):
         #        self.wavelet = pywt.Wavelet(wavelet_name)
         #    logging.info(f"wavelet={wavelet_name} ({self.wavelet})")
 
-        self.single_image = getattr(args, "subbands", default_subbands) == "single"
+        subbands = getattr(args, "subbands", default_subbands)
+        if subbands == "auto":
+            subbands = "single" if args.quantizer == "deadzone" else "separate"
+        logging.info(f"subbands = {subbands}")
+        self.single_image = subbands == "single"
         if self.single_image:
             if args.quantizer != "deadzone":
                 raise ValueError(f"-j single needs the deadzone quantizer (-a deadzone), but -a is {args.quantizer}")
@@ -101,6 +105,7 @@ class CoDec(CT.CoDec):
 
     def decode_fn(self, in_fn, out_fn):
         logging.debug("trace")
+        self.check_storage(in_fn)
         if self.single_image:
             return self.decode_single_fn(in_fn, out_fn)
         decom_k = self.read_decom_fn(in_fn)
@@ -123,6 +128,16 @@ class CoDec(CT.CoDec):
         self.BPP = (self.total_input_size*8)/(y.shape[0]*y.shape[1])
         #return rate
         return output_size
+
+    def check_storage(self, fn):
+        '''Raises an error if the code-stream <fn> was generated with
+        the other value of -j (for example, before -j existed, the
+        subbands were always stored in separate files).'''
+        names = {"single": f"{fn}{self.file_extension}",
+                 "separate": f"{fn}_LL_{self.levels}{self.file_extension}"}
+        current, other = ("single", "separate") if self.single_image else ("separate", "single")
+        if not os.path.isfile(names[current]) and os.path.isfile(names[other]):
+            raise FileNotFoundError(f"{names[current]} not found, but {names[other]} exists: use -j {other}")
 
     def scale_decom(self, decom, inverse=False):
         '''With -j single, the indexes must be in [-128, 127]. The
