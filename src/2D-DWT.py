@@ -20,6 +20,13 @@ default_levels = 5
 default_DWT = "db5"
 default_CT = "YCoCg"
 
+# Offsets added to the (signed) quantization indexes to store them as
+# unsigned integers, and range of the indexes (see to_unsigned()).
+OFFSET = 128
+WIDE_OFFSET = 32768
+WIDE_MIN = 16384
+MIN_INDEX, MAX_INDEX = WIDE_MIN - WIDE_OFFSET, 32767
+
 parser.parser_encode.add_argument("-l", "--levels", type=parser.int_or_str, help=f"Number of decomposition levels (default: {default_levels})", default=default_levels)
 parser.parser_encode.add_argument("-w", "--wavelet", type=parser.int_or_str, help=f"Wavelet name (default: \"{default_DWT}\")", default=default_DWT)
 parser.parser_encode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
@@ -161,22 +168,37 @@ class CoDec(CT.CoDec):
         return decom_y
 
     def to_unsigned(self, subband, dtype, fn):
-        '''Converts the (shifted) indexes of a subband to the smallest
-        unsigned type, starting at <dtype>, that can represent them.
-        Before, the high-frequency subbands were always converted to
-        uint8, and indexes larger than 255 (for example, VQ with more
-        than 128 clusters) overflowed silently. The decoder reads any
-        unsigned type. Values out of [0, 65535] are saturated (with a
-        warning).'''
+        '''Converts the indexes of a subband to the smallest unsigned
+        type, starting at <dtype>, that can represent them. The
+        indexes are shifted OFFSET (the high-frequency subbands are
+        usually stored with 8 bits), or, if there are indexes smaller
+        than -OFFSET, WIDE_OFFSET, using 16 bits (before, they were
+        saturated to -OFFSET). In the second case all the stored
+        values are >= WIDE_MIN, and in the first one at least one of
+        them is smaller, so the decoder can find the offset (see
+        to_signed()). Indexes out of [MIN_INDEX, MAX_INDEX] are
+        saturated (with a warning).'''
+        subband = subband.astype(np.int64)
         min_val, max_val = np.min(subband), np.max(subband)
-        if dtype == np.uint8 and min_val >= 0 and max_val <= 255:
+        if min_val < MIN_INDEX or max_val > MAX_INDEX:
+            logging.warning(f"{fn}: indexes out of [{MIN_INDEX}, {MAX_INDEX}] (range [{min_val}, {max_val}]), saturated")
+            subband = np.clip(subband, MIN_INDEX, MAX_INDEX)
+            min_val, max_val = np.min(subband), np.max(subband)
+        if min_val < -OFFSET or min_val + OFFSET >= WIDE_MIN:
+            logging.info(f"{fn}: indexes in the range [{min_val}, {max_val}], using 16 bits and an offset of {WIDE_OFFSET}")
+            return (subband + WIDE_OFFSET).astype(np.uint16)
+        subband += OFFSET
+        if dtype == np.uint8 and max_val + OFFSET <= 255:
             return subband.astype(np.uint8)
-        if min_val < 0 or max_val > 65535:
-            logging.warning(f"{fn}: indexes out of [0, 65535] (range [{min_val}, {max_val}]), saturated")
-            subband = np.clip(subband, 0, 65535)
-        elif dtype == np.uint8:
-            logging.info(f"{fn}: indexes out of [0, 255] (range [{min_val}, {max_val}]), using 16 bits")
+        if dtype == np.uint8:
+            logging.info(f"{fn}: indexes in the range [{min_val}, {max_val}], using 16 bits")
         return subband.astype(np.uint16)
+
+    def to_signed(self, subband):
+        '''Inverse of to_unsigned(). It also decodes the code-streams
+        generated before WIDE_OFFSET existed.'''
+        wide = subband.dtype == np.uint16 and np.min(subband) >= WIDE_MIN
+        return (subband.astype(np.int32) - (WIDE_OFFSET if wide else OFFSET)).astype(np.int16)
 
     def write_decom_fn(self, decom, fn):
         logging.debug("trace")
@@ -189,7 +211,6 @@ class CoDec(CT.CoDec):
         #LL = io.BytesIO(LL)
         #print(np.max(LL), np.min(LL))
         #LL = self.compress(LL.astype(np.uint8))
-        LL += 128
         LL = self.compress(self.to_unsigned(LL, np.uint16, fn_subband))
         #LL = self.compress(LL.astype(np.int16))
         output_size = self.encode_write_fn(LL, fn_subband)
@@ -204,7 +225,6 @@ class CoDec(CT.CoDec):
                 fn_subband = f"{fn}_{subband_name}_{resolution_index}"
                 #SP = io.BytesIO(spatial_resolution[subband_index])
                 subband = spatial_resolution[subband_index]
-                subband += 128
                 SP = self.compress(self.to_unsigned(subband, np.uint8, fn_subband))
                 #SP = self.compress_fn(spatial_resolution[subband_index].astype(np.uint8), fn)
                 #SP = self.compress(spatial_resolution[subband_index].astype(np.uint16))
@@ -226,8 +246,7 @@ class CoDec(CT.CoDec):
         fn_subband = f"{fn}_LL_{self.levels}"
         LL = self.decode_read_fn(fn_subband)
         #LL = self.decompress_fn(LL, fn).astype(np.int16)
-        LL = self.decompress(LL).astype(np.int16)
-        LL -= 128
+        LL = self.to_signed(self.decompress(LL))
         #LL = self.decompress(LL).astype(np.uint16)
         decom = [LL]
         resolution_index = self.levels
@@ -239,8 +258,7 @@ class CoDec(CT.CoDec):
                 fn_subband = f"{fn}_{subband_name}_{resolution_index}"
                 subband = self.decode_read_fn(fn_subband)
                 #subband = self.decompress_fn(subband, fn).astype(np.int16)
-                subband = self.decompress(subband).astype(np.int16)
-                subband -= 128
+                subband = self.to_signed(self.decompress(subband))
                 spatial_resolution.append(subband)
             decom.append(tuple(spatial_resolution))
             resolution_index -= 1
