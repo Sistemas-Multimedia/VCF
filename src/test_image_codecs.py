@@ -530,8 +530,6 @@ class DWT_single_image(unittest.TestCase):
         files = sorted(f for f in os.listdir(self.dir.name) if f.startswith("e"))
         self.run_codec("decode", "-e", self.path("e"), "-d", self.path("y.png"), "-j", j, *args)
         y = iio.imread(self.path("y.png"))
-        if j == "separate": # With odd sizes, the output has an additional row or column
-            y = y[:img.shape[0], :img.shape[1]]
         self.assertEqual(y.shape, img.shape)
         return files, y, np.sqrt(np.mean((y.astype(float) - img)**2))
 
@@ -545,6 +543,21 @@ class DWT_single_image(unittest.TestCase):
                 self.assertEqual(files, ["e.tif", "e_shape.bin"])
                 _, _, separate = self.roundtrip(img, "-l", str(levels), "-q", q, j="separate")
                 self.assertLess(single, separate + 2)
+
+    def test_separate_odd_sizes(self):
+        '''-j separate recovers the size of the image. Without
+        _shape.bin (older code-streams) the image is not cropped.'''
+        for shape in ((33, 40), (40, 33), (75, 101)):
+            for args in ((), ("-a", "LloydMax", "-m", "-2048", "-n", "2047")):
+                with self.subTest(shape=shape, args=args):
+                    img = self.img[:shape[0], :shape[1]]
+                    files, y, _ = self.roundtrip(img, "-l", "2", *args, j="separate")
+                    self.assertIn("e_shape.bin", files)
+        os.remove(self.path("e_shape.bin"))
+        self.run_codec("decode", "-e", self.path("e"), "-d", self.path("old.png"), "-j", "separate", "-l", "2", *args)
+        old = iio.imread(self.path("old.png"))
+        self.assertEqual(old.shape, (76, 102, 3))
+        self.assertTrue(np.array_equal(old[:75, :101], y))
 
     def test_8_bits_and_entropy_codecs(self):
         '''The entropy codecs are lossless: same reconstruction.'''

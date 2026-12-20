@@ -83,6 +83,7 @@ class CoDec(CT.CoDec):
         if self.single_image:
             return self.encode_single_fn(in_fn, out_fn)
         img = self.encode_read_fn(in_fn).astype(np.int16)
+        self.write_shape(img.shape, out_fn)
         img_128 = img #- 128 # Reduce the max val in LL
         #print(img_128)
         CT_img = from_RGB(img_128)
@@ -122,12 +123,29 @@ class CoDec(CT.CoDec):
         
         y_128 = to_RGB(CT_y)
         y = y_128# + 128
+        # With odd sizes, the synthesis generates an additional row
+        # or column. The code-streams generated before <in_fn>_shape.bin
+        # was written are not cropped.
+        if os.path.isfile(f"{in_fn}_shape.bin"):
+            height, width = self.read_shape(in_fn)
+            y = y[:height, :width]
         y = CT.CoDec.filter(self, y)
         y = np.clip(y, 0, 255).astype(np.uint8)
         output_size = self.decode_write_fn(y, out_fn)
         self.BPP = (self.total_input_size*8)/(y.shape[0]*y.shape[1])
         #return rate
         return output_size
+
+    def write_shape(self, shape, fn):
+        '''Writes the dimensions of the image in <fn>_shape.bin (as in
+        2D-DCT).'''
+        with open(f"{fn}_shape.bin", "wb") as f:
+            f.write(struct.pack("iii", *shape))
+
+    def read_shape(self, fn):
+        '''Returns the height and the width written by write_shape().'''
+        with open(f"{fn}_shape.bin", "rb") as f:
+            return struct.unpack("iii", f.read(12))[:2]
 
     def check_storage(self, fn):
         '''Raises an error if the code-stream <fn> was generated with
@@ -174,8 +192,7 @@ class CoDec(CT.CoDec):
         img = self.encode_read_fn(in_fn)
         if img.ndim != 3:
             raise ValueError(f"-j single needs a color image, but {in_fn} has shape {img.shape}")
-        with open(f"{out_fn}_shape.bin", "wb") as f:
-            f.write(struct.pack("iii", *img.shape))
+        self.write_shape(img.shape, out_fn)
         unit = 2**self.levels
         img = np.pad(img, ((0, -img.shape[0] % unit), (0, -img.shape[1] % unit), (0, 0)), mode="edge")
         CT_img = from_RGB(img.astype(np.int16) - 128)
@@ -196,8 +213,7 @@ class CoDec(CT.CoDec):
     def decode_single_fn(self, in_fn, out_fn):
         '''Inverse of encode_single_fn().'''
         k = self.decompress(self.decode_read_fn(in_fn)).astype(np.int32) - 128
-        with open(f"{in_fn}_shape.bin", "rb") as f:
-            height, width, _ = struct.unpack("iii", f.read(12))
+        height, width = self.read_shape(in_fn)
         rows, cols = k.shape[0] >> self.levels, k.shape[1] >> self.levels
         decom_k = [k[:rows, :cols]]
         for _ in range(self.levels):
