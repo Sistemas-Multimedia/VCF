@@ -638,6 +638,20 @@ class DCT_deblocking(unittest.TestCase):
                 self.assertGreater(rows.size, 0)
                 self.assertTrue(np.all(np.isin((rows + 2) % 8, (6, 7, 0, 1)) | np.isin((cols + 1) % 8, (6, 7, 0, 1))))
 
+    def test_selected_borders(self):
+        '''deblock() (deblocking.py) can filter only some borders.'''
+        from deblocking import deblock
+        x = np.random.default_rng(0).normal(0, 10, (24, 32, 3))
+        none = (np.zeros((3, 3), bool), np.zeros((2, 4), bool))
+        self.assertTrue(np.array_equal(deblock(x, 8, 64, none), x))
+        self.assertTrue(np.array_equal(deblock(x, 8, 64, (~none[0], ~none[1])), deblock(x, 8, 64)))
+        # Only the vertical border between the blocks (1, 0) and (1, 1)
+        v, h = none[0].copy(), none[1].copy()
+        v[1, 0] = True
+        rows, cols = np.nonzero((deblock(x, 8, 64, (v, h)) != x).any(axis=2))
+        self.assertGreater(rows.size, 0)
+        self.assertTrue(np.all((rows >= 8) & (rows < 16) & (cols >= 6) & (cols < 10)))
+
     def test_other_quantizers_are_an_error(self):
         self.run_codec("encode", "-o", self.path("in.png"), "-e", self.path("e"), "-a", "LloydMax")
         log = self.run_codec("decode", "-e", self.path("e"), "-d", self.path("y.png"), "-a", "LloydMax", "-D", returncode=1)
