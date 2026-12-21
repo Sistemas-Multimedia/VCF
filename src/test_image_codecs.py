@@ -594,6 +594,55 @@ class DWT_single_image(unittest.TestCase):
         log = self.run_codec("encode", "-o", self.path("in.png"), "-e", self.path("e"), "-j", "single", "-a", "VQ", returncode=1)
         self.assertIn("-j single needs the deadzone quantizer", log)
 
+class DCT_deblocking(unittest.TestCase):
+    '''Deblocking filter of 2D-DCT (-D, only in the decoder).'''
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        # Smooth regions (where the blocks are visible) and edges
+        y, x = np.mgrid[0:75, 0:101]
+        img = np.stack((127 + 100*np.sin(x/13 + y/17), 127 + 100*np.cos(y/11), 60 + 120*(x > 50)), axis=-1)
+        self.img = np.clip(img, 0, 255).astype(np.uint8)
+        iio.imwrite(self.path("in.png"), self.img)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def path(self, fn):
+        return os.path.join(self.dir.name, fn)
+
+    def run_codec(self, *args, returncode=0):
+        import subprocess
+        p = subprocess.run([sys.executable, "2D-DCT.py", *args], cwd=SRC, capture_output=True, text=True)
+        self.assertEqual(p.returncode, returncode, p.stderr[-2000:])
+        return p.stdout + p.stderr
+
+    def decode(self, *args):
+        self.run_codec("decode", "-e", self.path("e"), "-d", self.path("y.png"), *args)
+        y = iio.imread(self.path("y.png"))
+        return y, np.sqrt(np.mean((y.astype(float) - self.img)**2))
+
+    def test_better_reconstruction(self):
+        '''Same code-stream (the filter is only applied by the decoder),
+        less distortion, and only the pixels close to the borders of the
+        blocks change.'''
+        for q in ("32", "64"):
+            with self.subTest(q=q):
+                self.run_codec("encode", "-o", self.path("in.png"), "-e", self.path("e"), "-q", q)
+                y, RMSE = self.decode("-q", q)
+                y_D, RMSE_D = self.decode("-q", q, "-D")
+                self.assertLess(RMSE_D, RMSE)
+                # The image is centered in the padded one (80x104): the
+                # blocks start at rows/columns (-2, -1) (mod 8).
+                rows, cols = np.nonzero((y != y_D).any(axis=2))
+                self.assertGreater(rows.size, 0)
+                self.assertTrue(np.all(np.isin((rows + 2) % 8, (6, 7, 0, 1)) | np.isin((cols + 1) % 8, (6, 7, 0, 1))))
+
+    def test_other_quantizers_are_an_error(self):
+        self.run_codec("encode", "-o", self.path("in.png"), "-e", self.path("e"), "-a", "LloydMax")
+        log = self.run_codec("decode", "-e", self.path("e"), "-d", self.path("y.png"), "-a", "LloydMax", "-D", returncode=1)
+        self.assertIn("-D) needs the deadzone quantizer", log)
+
 class Sequence_to_video(unittest.TestCase):
     '''sequence_to_video.py -r: before, any value was an error (PyAV
     does not accept a float as the frame rate).'''
