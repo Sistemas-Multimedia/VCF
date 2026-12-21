@@ -594,6 +594,45 @@ class DWT_single_image(unittest.TestCase):
         log = self.run_codec("encode", "-o", self.path("in.png"), "-e", self.path("e"), "-j", "single", "-a", "VQ", returncode=1)
         self.assertIn("-j single needs the deadzone quantizer", log)
 
+class Sequence_to_video(unittest.TestCase):
+    '''sequence_to_video.py -r: before, any value was an error (PyAV
+    does not accept a float as the frame rate).'''
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        rng = np.random.default_rng(0)
+        for i in range(4):
+            iio.imwrite(os.path.join(self.dir.name, f"f_{i:04d}.png"), rng.integers(0, 256, (33, 47, 3)).astype(np.uint8))
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def to_video(self, *args):
+        import subprocess
+        out = os.path.join(self.dir.name, "v.mp4")
+        p = subprocess.run([sys.executable, "sequence_to_video.py", "-i", os.path.join(self.dir.name, "f_%04d.png"), "-o", out, *args],
+                           cwd=SRC, capture_output=True, text=True)
+        return p, out
+
+    def test_frame_rates(self):
+        import av
+        from fractions import Fraction
+        for args, fps in (([], 30), (["-r", "10"], 10), (["-r", "29.97"], Fraction(2997, 100)),
+                          (["-r", "30000/1001"], Fraction(30000, 1001)), (["-r", "12.5"], Fraction(25, 2))):
+            with self.subTest(args=args):
+                p, out = self.to_video(*args)
+                self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+                with av.open(out) as c:
+                    self.assertEqual(c.streams.video[0].average_rate, fps)
+                    self.assertEqual(sum(1 for _ in c.decode(video=0)), 4)
+
+    def test_invalid_frame_rates(self):
+        for value in ("0", "-5", "abc", "1/0"):
+            with self.subTest(value=value):
+                p, _ = self.to_video("-r", value)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("argument -r/--fps", p.stderr)
+
 class Filter_import(unittest.TestCase):
     '''The quantizers import the decoding filter (-f) only when
     decoding. Errors importing it must not be hidden.'''

@@ -18,6 +18,7 @@ the video is only for visualization: the distortion must be computed
 with the images (for example, with RDE.py).'''
 
 import argparse
+import fractions
 import glob
 import logging
 import os
@@ -91,7 +92,8 @@ def sequence_to_video(files, out_fn, fps=DEFAULT_FPS, crf=DEFAULT_CRF, normalize
     if normalize:
         logging.info(f"Normalizing the range [{normalize_range[0]}, {normalize_range[1]}] to [0, 255]")
     with av.open(out_fn, "w") as container:
-        stream = container.add_stream(ENCODERS[pixel_format], rate=fps)
+        # PyAV needs an integer or a fraction (not a float).
+        stream = container.add_stream(ENCODERS[pixel_format], rate=fps_type(fps))
         stream.pix_fmt = pixel_format
         stream.options = {"crf": str(crf)}
         shape = None
@@ -110,6 +112,17 @@ def sequence_to_video(files, out_fn, fps=DEFAULT_FPS, crf=DEFAULT_CRF, normalize
         for packet in stream.encode(): # Flush
             container.mux(packet)
 
+def fps_type(value):
+    '''Frames per second as an exact fraction: an integer, a decimal
+    number or a fraction (for example, 10, 29.97 or 30000/1001).'''
+    try:
+        fps = fractions.Fraction(str(value))
+    except (ValueError, ZeroDivisionError):
+        raise argparse.ArgumentTypeError(f"{value} is not a number or a fraction")
+    if fps <= 0:
+        raise argparse.ArgumentTypeError(f"{value} is not positive")
+    return fps
+
 def crf_type(value):
     crf = int(value)
     if not 0 <= crf <= 51:
@@ -120,7 +133,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-i", "--input", required=True, help="Input sequence of images (PNG, TIFF, ...), for example /tmp/decoded_%%04d.png or \"/tmp/decoded_????.png\"")
     parser.add_argument("-o", "--output", required=True, help="Output video (MP4), for example /tmp/decoded.mp4")
-    parser.add_argument("-r", "--fps", type=float, default=DEFAULT_FPS, help=f"Frames per second (default: {DEFAULT_FPS})")
+    parser.add_argument("-r", "--fps", type=fps_type, default=DEFAULT_FPS, help=f"Frames per second: an integer, a decimal number or a fraction, for example 10, 29.97 or 30000/1001 (default: {DEFAULT_FPS})")
     parser.add_argument("-q", "--crf", type=crf_type, metavar="CRF", default=DEFAULT_CRF, help=f"Quality of H.264 (Constant Rate Factor), from 0 (best quality, biggest file) to 51 (worst quality) (default: {DEFAULT_CRF})")
     parser.add_argument("-p", "--pixel_format", choices=ENCODERS, default=DEFAULT_PIXEL_FORMAT, help=f"yuv444p: without chroma subsampling; yuv420p: with chroma subsampling, supported by all the players if CRF >= 1; rgb24: lossless with CRF 0, but rarely supported (default: {DEFAULT_PIXEL_FORMAT})")
     parser.add_argument("-n", "--normalize", action="store_true", help="Stretch the range of values of the sequence to [0, 255] (useful for images that are not natural images, such as the quantization indexes of the code-streams)")
