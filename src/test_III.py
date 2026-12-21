@@ -403,6 +403,15 @@ class RateDistortion(III_TestCase):
         J = re.search(r"J = R \+ D = ([\d.]+)", stderr)
         return rate, dist, J
 
+    def test_2D_DCT_deblocking(self):
+        '''The deblocking filter of 2D-DCT (-D) can be used when decoding
+        an III sequence: same rate and less distortion.'''
+        self.encode("-q", "64", N=2)
+        without = self.values(self.decode("-q", "64").stderr)
+        with_D = self.values(self.decode("-q", "64", "-D").stderr)
+        self.assertEqual(without[0].group(1), with_D[0].group(1))
+        self.assertLess(float(with_D[1].group(1)), float(without[1].group(1)))
+
     def test_BPP_and_RMSE(self):
         N = 3
         self.encode("-c", "PNG", N=N)
