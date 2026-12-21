@@ -10,7 +10,7 @@ A programming environment to test and develop image and video compression algori
 | **color transforms** | `-t` | [YCoCg*](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/YCoCg.ipynb), [YCrCb](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/YCrCb.ipynb), [color-DCT](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/color-DCT.ipynb), [no_color_transform](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/no_color_transform.ipynb) |
 | **quantizers** | `-a` | [deadzone*](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/deadzone.ipynb) `[q,r]`, [LloydMax](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/LloydMax.ipynb) `[q,m,n]`, [VQ](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/VQ.ipynb) `[q,b]`, [color-VQ](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/color-VQ.ipynb) `[q]` |
 | **decoding filters** | `-f` | [no_filter*](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/no_filter.ipynb), [gaussian_blur](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/gaussian_blur.ipynb) `[s]`, [NLM](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/NLM.ipynb) `[H,t,s]`, [BM3D](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/BM3D.ipynb) `[s]` |
-| **entropy codecs** | `-c` | [z_lib](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/zlib.ipynb) `[o,e]`, [TIFF*](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/TIFF.ipynb) `[o,e]`, [PNG](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/PNG.ipynb) `[o,e]`, [Huffman](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/Huffman.ipynb) `[o,e]`, [PNM](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/PNM.ipynb) `[o,e]`, [CBAHC](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/CBAHC.ipynb) `[--order,o ,e]`, [CBAAC](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/CBAAC.ipynb) `[--order,o,e]`, [SCAAC](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/SCAAC.ipynb) `[o,e]` |
+| **entropy codecs** | `-c` | [z_lib](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/zlib.ipynb) `[o,e]`, [TIFF*](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/TIFF.ipynb) `[o,e]`, [PNG](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/PNG.ipynb) `[o,e]`, [Huffman](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/Huffman.ipynb) `[o,e]`, [PNM](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/PNM.ipynb) `[o,e]`, [CBAHC](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/CBAHC.ipynb) `[--order,--spatial,o,e]`, [CBAAC](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/CBAAC.ipynb) `[--order,o,e]`, [SCAAC](https://github.com/Sistemas-Multimedia/VCF/blob/main/notebooks/SCAAC.ipynb) `[o,e]` |
 
 ## Install and configuration
 
@@ -31,6 +31,61 @@ A programming environment to test and develop image and video compression algori
       display /tmp/encoded.png
       python PNG.py decode
       display /tmp/decoded.png
+
+#### Codificación Huffman adaptativa basada en contextos (CBAHC)
+
+CBAHC utiliza un modelo de contexto lineal de forma predeterminada (`--order 0`). La opción `--spatial` permite utilizar contextos espaciales de órdenes 3, 4, 5 y 6.
+
+La imagen se recorre de izquierda a derecha y de arriba abajo. Cada contexto utiliza exclusivamente vecinos que el decodificador ya conoce.
+
+| Orden | Vecinos utilizados |
+| :---: | :--- |
+| 3 | Superior izquierdo, superior e izquierdo. |
+| 4 | Superior izquierdo, superior, superior derecho e izquierdo. |
+| 5 | Los vecinos del orden 4 y el segundo vecino izquierdo. |
+| 6 | Los vecinos del orden 5 y el segundo vecino superior. |
+
+Los órdenes 3 y 4 siguen la disposición espacial propuesta en los [apuntes de codificación de entropía de Sistemas Multimedia](https://sistemas-multimedia.github.io/contents/entropy_coding/). Los órdenes 5 y 6 amplían esta disposición con vecinos adicionales disponibles durante la decodificación.
+
+En imágenes multicanal, los vecinos pertenecen al mismo canal. Cuando un vecino se encuentra fuera de los límites de la imagen, se utiliza un símbolo de relleno (`PAD = 256`).
+
+Desde el directorio `src`, con una imagen de entrada en `/tmp/original.png`, se pueden ejecutar los siguientes ejemplos.
+
+**Contexto espacial de orden 3**
+
+      python CBAHC.py encode --order 3 --spatial -e /tmp/cbahc_3
+      python CBAHC.py decode -e /tmp/cbahc_3 -d /tmp/cbahc_3_decoded.png
+
+**Contexto espacial de orden 4**
+
+      python CBAHC.py encode --order 4 --spatial -e /tmp/cbahc_4
+      python CBAHC.py decode -e /tmp/cbahc_4 -d /tmp/cbahc_4_decoded.png
+
+**Contexto espacial de orden 5**
+
+      python CBAHC.py encode --order 5 --spatial -e /tmp/cbahc_5
+      python CBAHC.py decode -e /tmp/cbahc_5 -d /tmp/cbahc_5_decoded.png
+
+**Contexto espacial de orden 6**
+
+      python CBAHC.py encode --order 6 --spatial -e /tmp/cbahc_6
+      python CBAHC.py decode -e /tmp/cbahc_6 -d /tmp/cbahc_6_decoded.png
+
+**Compatibilidad**
+
+El decodificador recupera automáticamente el orden y el modo de contexto desde la cabecera del flujo comprimido. El indicador espacial se almacena en el bit más significativo del campo que contiene el número de dimensiones, sin aumentar el tamaño de la cabecera.
+
+Se mantiene la compatibilidad con los archivos generados anteriormente mediante el modelo lineal.
+
+**Optimizaciones de tiempo y memoria**
+
+Todos los contextos nuevos parten de las mismas frecuencias iniciales debido al suavizado de Laplace. Esto permite reutilizar el árbol de Huffman inicial y, durante la codificación, su libro de códigos.
+
+Para reducir el consumo de memoria, se almacena únicamente el primer símbolo observado de cada contexto. La tabla completa de frecuencias se crea cuando el contexto vuelve a utilizarse, conservando las observaciones anteriores y el orden de desempate del algoritmo de Huffman.
+
+**Consideraciones sobre el orden del contexto**
+
+Al aumentar el orden del contexto pueden disminuir las oportunidades de reutilización y la cantidad de observaciones disponibles para estimar las frecuencias. Por este motivo, un orden superior no garantiza una mejor compresión. La elección del orden depende de las características de la imagen y de los recursos disponibles.
 
 ### Video coding
 
