@@ -161,6 +161,247 @@ class CBAHC_codestream(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "8-bit"):
             self.codec.compress(np.array([[0, 256]], dtype=np.uint16))
 
+    def spatial_codec(self, order):
+        from copy import copy
+        options = copy(args)
+        options.order = order
+        options.spatial = True
+        return CBAHC.CoDec(options)
+
+    def test_spatial_neighbors(self):
+        # Solo están disponibles los símbolos decodificados anteriormente.
+        symbols = [10, 20, 30, 40]
+        shape = (3, 3)
+        self.assertEqual(
+            CBAHC._spatial_context(symbols, 4, shape, 3),
+            (10, 20, 40)
+        )
+        self.assertEqual(
+            CBAHC._spatial_context(symbols, 4, shape, 4),
+            (10, 20, 30, 40)
+        )
+
+        pad = CBAHC._ContextModel.PAD
+        self.assertEqual(
+            CBAHC._spatial_context(symbols, 4, shape, 5),
+            (10, 20, 30, 40, pad)
+        )
+        self.assertEqual(
+            CBAHC._spatial_context(symbols, 4, shape, 6),
+            (10, 20, 30, 40, pad, pad)
+        )
+
+    def test_spatial_boundaries(self):
+        pad = CBAHC._ContextModel.PAD
+        symbols = [10, 20, 30, 40, 50, 60, 70, 80, 90]
+        cases = [
+            (0, 3, (pad, pad, pad)),
+            (0, 4, (pad, pad, pad, pad)),
+            (1, 3, (pad, pad, 10)),
+            (1, 4, (pad, pad, pad, 10)),
+            (3, 3, (pad, 10, pad)),
+            (3, 4, (pad, 10, 20, pad)),
+            (5, 3, (20, 30, 50)),
+            (5, 4, (20, 30, pad, 50)),
+            (8, 3, (50, 60, 80)),
+            (8, 4, (50, 60, pad, 80)),
+            (0, 5, (pad, pad, pad, pad, pad)),
+            (0, 6, (pad, pad, pad, pad, pad, pad)),
+            (2, 5, (pad, pad, pad, 20, 10)),
+            (2, 6, (pad, pad, pad, 20, 10, pad)),
+            (6, 5, (pad, 40, 50, pad, pad)),
+            (6, 6, (pad, 40, 50, pad, pad, 10)),
+            (8, 5, (50, 60, pad, 80, 70)),
+            (8, 6, (50, 60, pad, 80, 70, 30))
+        ]
+        for index, order, expected in cases:
+            with self.subTest(index=index, order=order):
+                context = CBAHC._spatial_context(
+                    symbols[:index], index, (3, 3), order
+                )
+                self.assertEqual(context, expected)
+
+    def test_spatial_channels(self):
+        # Los vecinos deben pertenecer al mismo canal de color.
+        for channels in (3, 4):
+            shape = (5, 5, channels)
+            symbols = list(range(25 * channels))
+            for channel in range(channels):
+                index = 12 * channels + channel
+                for order, positions in (
+                    (3, (6, 7, 11)),
+                    (4, (6, 7, 8, 11)),
+                    (5, (6, 7, 8, 11, 10)),
+                    (6, (6, 7, 8, 11, 10, 2))
+                ):
+                    with self.subTest(channels=channels,
+                                      channel=channel, order=order):
+                        expected = tuple(
+                            p * channels + channel for p in positions
+                        )
+                        context = CBAHC._spatial_context(
+                            symbols[:index], index, shape, order
+                        )
+                        self.assertEqual(context, expected)
+
+    def test_spatial_roundtrip(self):
+        # Utilizamos un decodificador independiente con su configuración predeterminada.
+        generator = np.random.default_rng(2026)
+        images = [
+            np.array([[0]], dtype=np.uint8),
+            np.arange(7, dtype=np.uint8).reshape(1, 7),
+            np.arange(7, dtype=np.uint8).reshape(7, 1),
+            np.full((6, 8), 255, dtype=np.uint8),
+            np.tile(np.array([0, 255], dtype=np.uint8), (5, 4)),
+            generator.integers(0, 256, (7, 9), dtype=np.uint8),
+            generator.integers(0, 256, (4, 5, 3), dtype=np.uint8),
+            generator.integers(0, 256, (4, 5, 4), dtype=np.uint8)
+        ]
+        for order in (3, 4, 5, 6):
+            encoder = self.spatial_codec(order)
+            for img in images:
+                with self.subTest(order=order, shape=img.shape):
+                    data = encoder.compress(img).getvalue()
+                    decoded = self.codec.decompress(data)
+                    self.assertEqual(decoded.shape, img.shape)
+                    self.assertEqual(decoded.dtype, img.dtype)
+                    self.assertTrue(np.array_equal(decoded, img))
+
+    def test_spatial_header(self):
+        for shape in ((6, 7), (6, 7, 3), (6, 7, 4)):
+            for order in (3, 4, 5, 6):
+                with self.subTest(shape=shape, order=order):
+                    linear = CBAHC._header(shape, order, 123)
+                    spatial = CBAHC._header(shape, order, 123, True)
+                    self.assertEqual(len(spatial), len(linear))
+                    self.assertEqual(len(spatial), 16 + 4 * len(shape))
+                    self.assertEqual(spatial[4:], linear[4:])
+                    self.assertEqual(
+                        CBAHC._read_header(io.BytesIO(linear)),
+                        (shape, order, 123, False)
+                    )
+                    stream = io.BytesIO(spatial + b"payload")
+                    self.assertEqual(
+                        CBAHC._read_header(stream),
+                        (shape, order, 123, True)
+                    )
+                    self.assertEqual(stream.read(), b"payload")
+
+    def test_invalid_spatial_order(self):
+        for order in (-1, 0, 1, 2, 7, 8):
+            with self.subTest(order=order):
+                with self.assertRaises(ValueError):
+                    self.spatial_codec(order)
+
+        for order in (0, 1, 2, 7, 8):
+            with self.subTest(header_order=order):
+                header = CBAHC._header((3, 3), order, 8, True)
+                with self.assertRaises(ValueError):
+                    CBAHC._read_header(io.BytesIO(header))
+
+        for shape in ((9,), (2, 3, 4, 5)):
+            with self.subTest(shape=shape):
+                header = CBAHC._header(shape, 3, 8, True)
+                with self.assertRaises(ValueError):
+                    CBAHC._read_header(io.BytesIO(header))
+
+    def test_higher_spatial_neighbors(self):
+        # El píxel 13 solo puede utilizar los doce símbolos anteriores.
+        symbols = list(range(1, 13))
+        shape = (5, 5)
+        cases = [
+            (3, (7, 8, 12)),
+            (4, (7, 8, 9, 12)),
+            (5, (7, 8, 9, 12, 11)),
+            (6, (7, 8, 9, 12, 11, 3))
+        ]
+
+        for order, expected in cases:
+            with self.subTest(order=order):
+                context = CBAHC._spatial_context(
+                    symbols, 12, shape, order
+                )
+                self.assertEqual(context, expected)
+
+    def test_spatial_determinism(self):
+        # Repetir la codificación debe producir los mismos bytes.
+        img = np.full((8, 8), 77, dtype=np.uint8)
+
+        for order in (3, 4, 5, 6):
+            with self.subTest(order=order):
+                encoder = self.spatial_codec(order)
+                first = encoder.compress(img).getvalue()
+                second = encoder.compress(img).getvalue()
+
+                self.assertEqual(first, second)
+
+                shape, stored_order, nbits, spatial = (
+                    CBAHC._read_header(io.BytesIO(first))
+                )
+
+                self.assertEqual(shape, img.shape)
+                self.assertEqual(stored_order, order)
+                self.assertTrue(spatial)
+                self.assertGreater(nbits, 0)
+                self.assertEqual(len(first), 24 + (nbits + 7) // 8)
+
+                decoded = self.codec.decompress(first)
+                self.assertTrue(np.array_equal(decoded, img))
+
+    def test_linear_compatibility(self):
+        # Secuencias de bits de referencia del modelo Huffman lineal original.
+        img = np.tile(np.array([0, 255], dtype=np.uint8), (3, 2))
+        references = [
+            (0, 84, "00fefefefbf7efdf3cf3c0"),
+            (1, 86, "00ff00fffffdfbffffbef8"),
+            (2, 88, "00ff00fffffffdfbffffbe"),
+            (3, 90, "00ff00ff00fffffdfbffff80"),
+            (4, 92, "00ff00ff00fffffffdfbfff0")
+        ]
+        for order, nbits, payload in references:
+            with self.subTest(order=order):
+                self.codec.order = order
+                header = (
+                    np.array([2, 3, 4, order], dtype=np.uint32).tobytes()
+                    + np.array([nbits], dtype=np.uint64).tobytes()
+                )
+                expected = header + bytes.fromhex(payload)
+                data = self.codec.compress(img).getvalue()
+                self.assertEqual(data, expected)
+                decoded = self.codec.decompress(expected)
+                self.assertTrue(np.array_equal(decoded, img))
+
+    def test_initial_tree_reuse(self):
+        model = CBAHC._ContextModel(order=3)
+        first = (10, 20, 30)
+        second = (40, 50, 60)
+        tree = model.tree(first)
+        book = model.codebook(first)
+        self.assertIs(tree, model.tree(second))
+        self.assertIs(book, model.codebook(second))
+
+        model.update(first, 0)
+        self.assertIsNot(tree, model.tree(first))
+        self.assertIs(tree, model.tree(second))
+        self.assertIs(book, model.codebook(second))
+
+    def test_deferred_frequencies(self):
+        for symbol in (0, 1, 127, 255):
+            with self.subTest(symbol=symbol):
+                model = CBAHC._ContextModel(order=3)
+                ctx = (10, 20, 30)
+                model.update(ctx, symbol)
+                self.assertEqual(model._counts[ctx], symbol)
+
+                table = model.freqs(ctx)
+                self.assertEqual(list(table), list(range(256)))
+                self.assertEqual(table[symbol], 2)
+                self.assertEqual(sum(table.values()), 257)
+
+                model.update(ctx, symbol)
+                self.assertEqual(model.freqs(ctx)[symbol], 3)
+                self.assertEqual(sum(model.freqs(ctx).values()), 258)
+
 class SCAAC_codestream(unittest.TestCase):
     '''SCAAC is lossless for any 8- or 16-bit image (with up to
     SCAAC.MAX_ALPHABET different values per component), and the
